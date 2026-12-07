@@ -9,6 +9,7 @@ struct EditView: View {
     @State private var timeObserver: Any?
     @State private var frames: [UIImage] = []
     @State private var preview: UIImage?
+    @State private var currentTime: Double = 0
 
     var body: some View {
         NavigationStack {
@@ -25,8 +26,11 @@ struct EditView: View {
                         end: $item.trimEnd,
                         duration: item.duration,
                         frames: frames,
+                        playhead: currentTime,
                         onScrub: { seek(to: $0) },
-                        onEnd: { playFromStart() }
+                        onEnd: { playFromStart() },
+                        onPlayheadScrub: { seek(to: $0) },
+                        onPlayheadEnd: { player?.play() }
                     )
                     .frame(height: 64)
 
@@ -102,6 +106,7 @@ struct EditView: View {
             ) { time in
                 MainActor.assumeIsolated {
                     guard newPlayer.rate > 0 else { return }
+                    currentTime = time.seconds
                     if time.seconds >= loopItem.trimEnd - 0.03 {
                         newPlayer.seek(to: CMTime(seconds: loopItem.trimStart, preferredTimescale: 600),
                                        toleranceBefore: .zero, toleranceAfter: .zero)
@@ -137,12 +142,14 @@ struct EditView: View {
     // MARK: Afspelen
 
     private func seek(to seconds: Double) {
+        currentTime = seconds
         guard let player else { return }
         player.pause()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     private func playFromStart() {
+        currentTime = item.trimStart
         guard let player else { return }
         player.seek(to: CMTime(seconds: item.trimStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             player.play()
@@ -163,8 +170,11 @@ struct RangeTrimmer: View {
     @Binding var end: Double
     let duration: Double
     let frames: [UIImage]
+    let playhead: Double
     var onScrub: (Double) -> Void
     var onEnd: () -> Void
+    var onPlayheadScrub: (Double) -> Void
+    var onPlayheadEnd: () -> Void
 
     private let handleWidth: CGFloat = 18
     private let minLength: Double = 0.3
@@ -191,15 +201,35 @@ struct RangeTrimmer: View {
                 .frame(width: trackWidth, height: height - 8, alignment: .leading)
                 .background(Color.white.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
                 .offset(x: handleWidth)
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("trimmer"))
+                        .onChanged { g in
+                            let t = Double((g.location.x - handleWidth) / trackWidth) * duration
+                            onPlayheadScrub(min(max(t, start), end))
+                        }
+                        .onEnded { _ in onPlayheadEnd() }
+                )
 
                 // Gedimd buiten de selectie
                 Color.black.opacity(0.65)
                     .frame(width: max(0, x0), height: height - 8)
                     .offset(x: handleWidth)
+                    .allowsHitTesting(false)
                 Color.black.opacity(0.65)
                     .frame(width: max(0, trackWidth - x1), height: height - 8)
                     .offset(x: handleWidth + x1)
+                    .allowsHitTesting(false)
+
+                // Playhead
+                let px = CGFloat(min(max(playhead, 0), duration) / safeDuration) * trackWidth
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 3, height: height + 6)
+                    .shadow(color: .black.opacity(0.5), radius: 2)
+                    .offset(x: handleWidth + px - 1.5)
+                    .allowsHitTesting(false)
 
                 // Selectiekader
                 RoundedRectangle(cornerRadius: 8)
