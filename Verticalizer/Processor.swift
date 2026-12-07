@@ -98,18 +98,192 @@ enum Processor {
             try? dstAudio.insertTimeRange(audioRange, of: srcAudio, at: CMTimeSubtract(audioRange.start, clipRange.start))
         }
 
+        // Uitvoerresolutie volgt de bron: het beeld zelf wordt zo min mogelijk geschaald.
+        // 1080p liggend -> 1920 breed kader (beeld 1:1), 4K -> 2160 breed.
+        let natural = try await srcVideo.load(.naturalSize)
+        let transform = try await srcVideo.load(.preferredTransform)
+        let display = natural.applying(transform)
+        let sourceWidth = abs(display.width)
+        let outSize = outputSize(sourceWidth: sourceWidth, aspect: size.height / size.width, maxWidth: 2160)
+
+        let fps = Double(try await srcVideo.load(.nominalFrameRate))
+        let frameRate = fps > 1 ? fps : 30
+
         let videoComposition = AVMutableVideoComposition(asset: composition) { request in
-            let output = Processor.composite(request.sourceImage, size: size)
+            let output = Processor.composite(request.sourceImage, size: outSize)
             request.finish(with: output, context: nil)
         }
-        videoComposition.renderSize = size
-        // SDR uitvoer (HDR-clips worden netjes omgezet in plaats van flets).
+        videoComposition.renderSize = outSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate.rounded()))
+        // SDR uitvoer (HDR-clips worden omgezet in plaats van flets).
         videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
-        return try await runExport(asset: composition, preset: AVAssetExportPresetHighestQuality, fileType: .mp4,
-                                   range: nil, composition: videoComposition, progress: progress)
+        do {
+            return try await encode(asset: composition, videoComposition: videoComposition, size: outSize,
+                                    frameRate: frameRate, audioPassthrough: true, progress: progress)
+        } catch {
+            // Audio 1:1 kopiëren lukt niet altijd; dan audio als AAC 256 kbps.
+            return try await encode(asset: composition, videoComposition: videoComposition, size: outSize,
+                                    frameRate: frameRate, audioPassthrough: false, progress: progress)
+        }
+    }
+
+    static func outputSize(sourceWidth: CGFloat, aspect: CGFloat, maxWidth: CGFloat) -> CGSize {
+        func even(_ v: CGFloat) -> CGFloat { max(2, (v / 2).rounded() * 2) }
+        let width = even(min(max(sourceWidth, 1080), maxWidth))
+        return CGSize(width: width, height: even(width * aspect))
+    }
+
+    /// Eigen encoder (HEVC, hoge bitrate) in plaats van een export-preset met automatische, te lage bitrate.
+    private static func encode(
+        asset: AVAsset,
+        videoComposition: AVVideoComposition,
+        size: CGSize,
+        frameRate: Double,
+        audioPassthrough: Bool,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let duration = try await asset.load(.duration)
+        let reader = try AVAssetReader(asset: asset)
+
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let videoOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: videoTracks,
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        )
+        videoOutput.videoComposition = videoComposition
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else { throw AppError("Kan video niet lezen") }
+        reader.add(videoOutput)
+
+        var audioOutput: AVAssetReaderTrackOutput?
+        var audioFormat: CMFormatDescription?
+        if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first {
+            audioFormat = try? await audioTrack.load(.formatDescriptions).first
+            let settings: [String: Any]? = audioPassthrough ? nil : [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVNumberOfChannelsKey: 2,
+                AVSampleRateKey: 48_000,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
+            output.alwaysCopiesSampleData = false
+            if reader.canAdd(output) {
+                reader.add(output)
+                audioOutput = output
+            }
+        }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = true
+
+        // ~0,3 bit per pixel: ruim boven wat de iPhone-camera zelf gebruikt.
+        let bitrate = min(90_000_000, max(16_000_000, Int(size.width * size.height * frameRate * 0.3)))
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: size.width,
+            AVVideoHeightKey: size.height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoExpectedSourceFrameRateKey: frameRate,
+                AVVideoMaxKeyFrameIntervalDurationKey: 1,
+                AVVideoAllowFrameReorderingKey: true,
+            ],
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput) else { throw AppError("Encoder niet beschikbaar") }
+        writer.add(videoInput)
+
+        var audioInput: AVAssetWriterInput?
+        if audioOutput != nil {
+            let input: AVAssetWriterInput
+            if audioPassthrough {
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFormat)
+            } else {
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVNumberOfChannelsKey: 2,
+                    AVSampleRateKey: 48_000,
+                    AVEncoderBitRateKey: 256_000,
+                ])
+            }
+            input.expectsMediaDataInRealTime = false
+            if writer.canAdd(input) {
+                writer.add(input)
+                audioInput = input
+            }
+        }
+
+        guard reader.startReading() else { throw reader.error ?? AppError("Lezen mislukt") }
+        guard writer.startWriting() else { throw writer.error ?? AppError("Schrijven mislukt") }
+        writer.startSession(atSourceTime: .zero)
+
+        let total = max(duration.seconds, 0.01)
+        async let videoDone: Void = pump(videoOutput, into: videoInput, label: "video") { time in
+            progress(min(0.99, time.seconds / total))
+        }
+        if let audioOutput, let audioInput {
+            async let audioDone: Void = pump(audioOutput, into: audioInput, label: "audio", onSample: nil)
+            _ = await (videoDone, audioDone)
+        } else {
+            await videoDone
+        }
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            throw reader.error ?? AppError("Lezen mislukt")
+        }
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            try? FileManager.default.removeItem(at: url)
+            throw writer.error ?? AppError("Schrijven mislukt")
+        }
+        progress(1)
+        return url
+    }
+
+    private static func pump(
+        _ output: AVAssetReaderOutput,
+        into input: AVAssetWriterInput,
+        label: String,
+        onSample: ((CMTime) -> Void)?
+    ) async {
+        let queue = DispatchQueue(label: "verticalizer.\(label)")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let state = PumpState()
+            input.requestMediaDataWhenReady(on: queue) {
+                guard !state.finished else { return }
+                while input.isReadyForMoreMediaData {
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        state.finished = true
+                        input.markAsFinished()
+                        continuation.resume()
+                        return
+                    }
+                    if !input.append(sample) {
+                        state.finished = true
+                        input.markAsFinished()
+                        continuation.resume()
+                        return
+                    }
+                    onSample?(CMSampleBufferGetPresentationTimeStamp(sample))
+                }
+            }
+        }
     }
 
     private static func runExport(
@@ -175,12 +349,14 @@ enum Processor {
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             throw AppError("Kon foto niet lezen")
         }
-        let output = composite(image, size: size)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        // Bronresolutie behouden (tot 4096 breed) en het kleurbereik van de foto (iPhone = Display P3).
+        let outSize = outputSize(sourceWidth: image.extent.width, aspect: size.height / size.width, maxWidth: 4096)
+        let output = composite(image, size: outSize)
+        let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         guard let jpeg = ciContext.jpegRepresentation(
             of: output,
             colorSpace: colorSpace,
-            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95]
+            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.97]
         ) else {
             throw AppError("Kon foto niet opslaan")
         }
@@ -190,4 +366,8 @@ enum Processor {
         try jpeg.write(to: url)
         return url
     }
+}
+
+private final class PumpState {
+    var finished = false
 }
