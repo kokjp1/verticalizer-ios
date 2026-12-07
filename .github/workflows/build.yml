@@ -11,6 +11,10 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
+    env:
+      APP_VERSION: 1.0.${{ github.run_number }}
+      APP_BUILD: ${{ github.run_number }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,6 +36,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
           test -x build/Build/Products/Release-iphoneos/Verticalizer.app/Verticalizer
@@ -52,12 +57,71 @@ jobs:
           name: Verticalizer-ipa
           path: Verticalizer.ipa
 
-      - name: Publish release "latest"
+      - name: Make Feather/AltStore source
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, datetime
+          repo = os.environ["REPO"]
+          version = os.environ["APP_VERSION"]
+          build = os.environ["APP_BUILD"]
+          size = os.path.getsize("Verticalizer.ipa")
+          notes = (os.environ.get("COMMIT_MSG") or "Nieuwe build").split("\n")[0]
+          date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          download = f"https://github.com/{repo}/releases/download/v{version}/Verticalizer.ipa"
+          icon = f"https://raw.githubusercontent.com/{repo}/main/Verticalizer/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+          app = {
+              "name": "Verticalizer",
+              "bundleIdentifier": "me.jameskok.verticalizer",
+              "developerName": "James Kok",
+              "subtitle": "Trim, verticaal, album per artiest",
+              "localizedDescription": "Trim video's, maak liggende video's en foto's verticaal met een blur-achtergrond en zet ze in een album per artiest.",
+              "iconURL": icon,
+              "tintColor": "FF4F2E",
+              "versions": [{
+                  "version": version,
+                  "buildVersion": build,
+                  "date": date,
+                  "localizedDescription": notes,
+                  "downloadURL": download,
+                  "size": size,
+                  "minOSVersion": "17.0",
+              }],
+              # Legacy-velden voor oudere bronlezers
+              "version": version,
+              "versionDate": date,
+              "versionDescription": notes,
+              "downloadURL": download,
+              "size": size,
+              "appPermissions": {},
+          }
+          source = {
+              "name": "Verticalizer",
+              "identifier": "me.jameskok.verticalizer.source",
+              "subtitle": "James' eigen apps",
+              "iconURL": icon,
+              "tintColor": "FF4F2E",
+              "apps": [app],
+              "news": [],
+          }
+          json.dump(source, open("source.json", "w"), indent=2, ensure_ascii=False)
+          print(json.dumps(source, indent=2, ensure_ascii=False))
+          EOF
+
+      - name: Publish releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest -y --cleanup-tag || true
-          gh release create latest Verticalizer.ipa \
-            --title "Verticalizer – laatste build" \
-            --notes "Unsigned build van ${GITHUB_SHA::7}. Sign/installeer met ArcticSign of Sideloadly." \
+          # Vaste versie (voor de downloadlink in de bron)
+          gh release create "v$APP_VERSION" Verticalizer.ipa \
+            --title "Verticalizer $APP_VERSION" \
+            --notes "Unsigned build van ${GITHUB_SHA::7}." \
             --target "$GITHUB_SHA"
+          # 'latest' met de bron + ipa, vaste links
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest Verticalizer.ipa source.json \
+            --title "Verticalizer – laatste build ($APP_VERSION)" \
+            --notes "Feather-bron: https://github.com/$REPO/releases/download/latest/source.json" \
+            --target "$GITHUB_SHA" \
+            --latest
