@@ -40,6 +40,20 @@ enum Processor {
         return foreground.composited(over: background).cropped(to: canvas)
     }
 
+    // MARK: Voorvertoning
+
+    /// Live voorvertoning van het verticale resultaat in de speler (lagere resolutie, zelfde look).
+    static func previewComposition(for asset: AVAsset, format: CGSize) async -> AVVideoComposition? {
+        let width: CGFloat = 720
+        let size = CGSize(width: width, height: ((width * format.height / format.width) / 2).rounded() * 2)
+        guard (try? await asset.loadTracks(withMediaType: .video).first) != nil else { return nil }
+        let composition = AVMutableVideoComposition(asset: asset) { request in
+            request.finish(with: Processor.composite(request.sourceImage, size: size), context: nil)
+        }
+        composition.renderSize = size
+        return composition
+    }
+
     // MARK: Video
 
     static func exportVideo(

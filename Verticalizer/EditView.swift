@@ -10,16 +10,48 @@ struct EditView: View {
     @State private var frames: [UIImage] = []
     @State private var preview: UIImage?
     @State private var currentTime: Double = 0
+    @State private var loadProgress: Double?
+    @State private var loadError: String?
+    @State private var previewComposition: AVVideoComposition?
+    @AppStorage("format") private var formatRaw = OutputFormat.story.rawValue
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
                 if item.isVideo {
-                    VideoPlayer(player: player)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 380)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    ZStack {
+                        VideoPlayer(player: player)
+                        if player == nil {
+                            VStack(spacing: 10) {
+                                if let loadError {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.title)
+                                        .foregroundStyle(.red)
+                                    Text(loadError)
+                                        .font(.footnote)
+                                        .multilineTextAlignment(.center)
+                                        .foregroundStyle(.secondary)
+                                } else if let loadProgress, loadProgress < 1 {
+                                    ProgressView(value: loadProgress)
+                                        .tint(.brand)
+                                        .frame(width: 160)
+                                    Text("Downloaden uit iCloud… \(Int(loadProgress * 100))%")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    ProgressView()
+                                    Text("Video laden…")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 420)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     RangeTrimmer(
                         start: $item.trimStart,
@@ -87,6 +119,9 @@ struct EditView: View {
                 }
             }
             .task { await load() }
+            .onChange(of: item.verticalize) { _, on in
+                player?.currentItem?.videoComposition = on ? previewComposition : nil
+            }
             .onDisappear(perform: teardown)
         }
         .preferredColorScheme(.dark)
@@ -96,9 +131,21 @@ struct EditView: View {
 
     private func load() async {
         if item.isVideo {
-            guard let asset = try? await Library.avAsset(for: item.asset) else { return }
+            let asset: AVAsset
+            do {
+                asset = try await Library.avAsset(for: item.asset) { value in
+                    Task { @MainActor in loadProgress = value }
+                }
+            } catch {
+                loadError = "Kon video niet laden: \(error.localizedDescription)"
+                return
+            }
             try? AVAudioSession.sharedInstance().setActive(true)
-            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            let format = OutputFormat(rawValue: formatRaw) ?? .story
+            previewComposition = await Processor.previewComposition(for: asset, format: format.size)
+            let playerItem = AVPlayerItem(asset: asset)
+            if item.verticalize { playerItem.videoComposition = previewComposition }
+            let newPlayer = AVPlayer(playerItem: playerItem)
             let loopItem = item
             timeObserver = newPlayer.addPeriodicTimeObserver(
                 forInterval: CMTime(value: 1, timescale: 30),

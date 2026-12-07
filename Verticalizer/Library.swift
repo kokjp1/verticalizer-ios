@@ -56,12 +56,15 @@ enum Library {
         }
     }
 
-    static func avAsset(for asset: PHAsset) async throws -> AVAsset {
+    static func avAsset(for asset: PHAsset, progress: (@Sendable (Double) -> Void)? = nil) async throws -> AVAsset {
         try await withCheckedThrowingContinuation { continuation in
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
             options.version = .current
+            if let progress {
+                options.progressHandler = { value, _, _, _ in progress(value) }
+            }
             PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
                 if let avAsset {
                     continuation.resume(returning: avAsset)
