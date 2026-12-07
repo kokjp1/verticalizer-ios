@@ -7,8 +7,23 @@ struct ContentView: View {
     @State private var editing: QueueItem?
     @AppStorage("format") private var formatRaw = OutputFormat.story.rawValue
     @AppStorage("deleteOriginals") private var deleteOriginals = true
+    @AppStorage("artist") private var artist = ""
+    @AppStorage("recentArtists") private var recentArtistsRaw = ""
+    @FocusState private var artistFocused: Bool
 
     private var format: OutputFormat { OutputFormat(rawValue: formatRaw) ?? .story }
+    private var albumTitle: String { Library.albumTitle(forArtist: artist) }
+    private var recentArtists: [String] {
+        recentArtistsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private func rememberArtist() {
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        var list = recentArtists.filter { $0.caseInsensitiveCompare(name) != .orderedSame }
+        list.insert(name, at: 0)
+        recentArtistsRaw = list.prefix(8).joined(separator: "\n")
+    }
 
     var body: some View {
         NavigationStack {
@@ -61,6 +76,35 @@ struct ContentView: View {
     private var mainView: some View {
         List {
             Section {
+                TextField("Artiest, bijv. Lucy Bedroque", text: $artist)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .focused($artistFocused)
+                    .onSubmit { rememberArtist() }
+                if !recentArtists.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(recentArtists, id: \.self) { name in
+                                Button(name) {
+                                    artist = name
+                                    artistFocused = false
+                                }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                                .tint(name == artist ? .brand : .gray)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Album")
+            } footer: {
+                Text("Komt in album \"\(albumTitle)\".")
+            }
+
+            Section {
                 Picker("Formaat", selection: $formatRaw) {
                     ForEach(OutputFormat.allCases) { f in
                         Text(f.title).tag(f.rawValue)
@@ -72,7 +116,7 @@ struct ContentView: View {
 
                 Toggle("Originelen verwijderen", isOn: $deleteOriginals)
             } footer: {
-                Text("Bewerkte kopieën komen in album \"\(Library.albumTitle)\" met dezelfde datum als het origineel. Ongewijzigde items worden alleen aan \(Library.albumTitle) toegevoegd.")
+                Text("Bewerkte kopieën krijgen dezelfde datum als het origineel. Ongewijzigde items worden alleen aan het album toegevoegd.")
             }
 
             if model.items.isEmpty {
@@ -128,11 +172,14 @@ struct ContentView: View {
 
     private var processButton: some View {
         Button {
-            Task { await model.processAll(format: format, deleteOriginals: deleteOriginals) }
+            artistFocused = false
+            rememberArtist()
+            let title = albumTitle
+            Task { await model.processAll(format: format, deleteOriginals: deleteOriginals, albumTitle: title) }
         } label: {
             HStack(spacing: 10) {
                 if model.isProcessing { ProgressView().tint(.white) }
-                Text(model.isProcessing ? "Bezig… houd de app open" : "Verwerk & zet in \(Library.albumTitle) (\(model.pendingCount))")
+                Text(model.isProcessing ? "Bezig… houd de app open" : "Verwerk & zet in \(albumTitle) (\(model.pendingCount))")
                     .font(.headline)
             }
             .frame(maxWidth: .infinity)
@@ -155,7 +202,7 @@ struct ContentView: View {
                 .foregroundStyle(Color.brand)
             Text("Toegang tot Foto's nodig")
                 .font(.title2.bold())
-            Text("Om te trimmen, kopieën in album \(Library.albumTitle) te zetten en originelen te verwijderen. Kies \"Volledige toegang\".")
+            Text("Om te trimmen, kopieën in een album te zetten en originelen te verwijderen. Kies \"Volledige toegang\".")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             if model.authStatus == .notDetermined {

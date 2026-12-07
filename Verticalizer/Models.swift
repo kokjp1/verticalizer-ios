@@ -93,7 +93,7 @@ final class AppModel: ObservableObject {
         summary = nil
     }
 
-    func processAll(format: OutputFormat, deleteOriginals: Bool) async {
+    func processAll(format: OutputFormat, deleteOriginals: Bool, albumTitle: String) async {
         guard !isProcessing else { return }
         isProcessing = true
         summary = nil
@@ -105,9 +105,9 @@ final class AppModel: ObservableObject {
 
         let album: PHAssetCollection
         do {
-            album = try await Library.postAlbum()
+            album = try await Library.album(named: albumTitle)
         } catch {
-            summary = "Kon album \"\(Library.albumTitle)\" niet maken: \(error.localizedDescription)"
+            summary = "Kon album \"\(albumTitle)\" niet maken: \(error.localizedDescription)"
             return
         }
 
@@ -143,10 +143,10 @@ final class AppModel: ObservableObject {
                     case (true, false): label = "Getrimd"
                     default: label = "Verticaal"
                     }
-                    item.state = .done("\(label) · in Post")
+                    item.state = .done("\(label) · in \(albumTitle)")
                 } else {
                     try await Library.add(item.asset, to: album)
-                    item.state = .done("Origineel in Post")
+                    item.state = .done("Origineel in \(albumTitle)")
                 }
                 saved += 1
             } catch {
@@ -165,7 +165,7 @@ final class AppModel: ObservableObject {
             }
         }
 
-        var text = "\(saved) item\(saved == 1 ? "" : "s") in Post gezet."
+        var text = "\(saved) item\(saved == 1 ? "" : "s") in \"\(albumTitle)\" gezet."
         text += deletedText
         if failed > 0 { text += " \(failed) mislukt." }
         summary = text

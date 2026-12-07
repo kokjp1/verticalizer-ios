@@ -14,7 +14,12 @@ private final class Box<T> {
 }
 
 enum Library {
-    static let albumTitle = "Post"
+    static let defaultAlbumTitle = "Post"
+
+    static func albumTitle(forArtist artist: String) -> String {
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? defaultAlbumTitle : "\(name) - Post"
+    }
 
     // MARK: Lezen
 
@@ -87,7 +92,7 @@ enum Library {
 
     // MARK: Schrijven
 
-    static func postAlbum() async throws -> PHAssetCollection {
+    static func album(named albumTitle: String) async throws -> PHAssetCollection {
         let options = PHFetchOptions()
         options.predicate = NSPredicate(format: "title = %@", albumTitle)
         if let existing = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options).firstObject {
