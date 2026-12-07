@@ -3,6 +3,8 @@ workflows:
   ios-unsigned:
     name: Verticalizer unsigned IPA
     instance_type: mac_mini_m2
+    environment:
+      xcode: "26.5"
     max_build_duration: 30
     triggering:
       events:
@@ -26,8 +28,8 @@ workflows:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee build.log | grep -E "error:|\*\* BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/Verticalizer.app || (grep -E "error:" -A3 build.log | head -100; exit 1)
+            build 2>&1 | tee build.log || (grep -E "error:" -A3 build.log | head -100; exit 1)
+          test -x build/Build/Products/Release-iphoneos/Verticalizer.app/Verticalizer
       - name: IPA maken
         script: |
           mkdir -p Payload
