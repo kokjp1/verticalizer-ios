@@ -1,0 +1,38 @@
+# Alternatief voor GitHub Actions: Codemagic (gratis macOS-buildminuten).
+workflows:
+  ios-unsigned:
+    name: Verticalizer unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Project genereren
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Bouwen (zonder signing)
+        script: |
+          set -o pipefail
+          xcodebuild \
+            -project Verticalizer.xcodeproj \
+            -scheme Verticalizer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|\*\* BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/Verticalizer.app || (grep -E "error:" -A3 build.log | head -100; exit 1)
+      - name: IPA maken
+        script: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Verticalizer.app Payload/
+          zip -qry Verticalizer.ipa Payload
+    artifacts:
+      - Verticalizer.ipa
+      - build.log
