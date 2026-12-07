@@ -93,6 +93,7 @@ struct EditView: View {
     private func load() async {
         if item.isVideo {
             guard let asset = try? await Library.avAsset(for: item.asset) else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
             let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             let loopItem = item
             timeObserver = newPlayer.addPeriodicTimeObserver(
