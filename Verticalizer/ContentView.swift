@@ -17,6 +17,10 @@ struct ContentView: View {
         recentArtistsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
 
+    private func forgetArtist(_ name: String) {
+        recentArtistsRaw = recentArtists.filter { $0 != name }.joined(separator: "\n")
+    }
+
     private func rememberArtist() {
         let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -94,6 +98,13 @@ struct ContentView: View {
                                 .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                                 .tint(name == artist ? .brand : .gray)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        forgetArtist(name)
+                                    } label: {
+                                        Label("Verwijder", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                     }
@@ -101,7 +112,7 @@ struct ContentView: View {
             } header: {
                 Text("Album")
             } footer: {
-                Text("Komt in album \"\(albumTitle)\".")
+                Text("Komt in album \"\(albumTitle)\". Houd een naam ingedrukt om hem te verwijderen.")
             }
 
             Section {
