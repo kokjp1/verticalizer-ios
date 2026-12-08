@@ -19,6 +19,20 @@ enum OutputFormat: String, CaseIterable, Identifiable {
         case .feed: return "4:5 Feed"
         }
     }
+
+    var name: String {
+        switch self {
+        case .story: return "Story / Reel"
+        case .feed: return "Feed-post"
+        }
+    }
+
+    var ratio: String {
+        switch self {
+        case .story: return "9:16"
+        case .feed: return "4:5"
+        }
+    }
 }
 
 enum ItemState: Equatable {

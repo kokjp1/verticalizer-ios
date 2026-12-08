@@ -1,5 +1,6 @@
 import SwiftUI
-import AVKit
+import AVFoundation
+import CoreImage
 
 struct EditView: View {
     @ObservedObject var item: QueueItem
@@ -8,51 +9,26 @@ struct EditView: View {
     @State private var player: AVPlayer?
     @State private var timeObserver: Any?
     @State private var frames: [UIImage] = []
-    @State private var preview: UIImage?
     @State private var currentTime: Double = 0
+    @State private var isPlaying = false
     @State private var loadProgress: Double?
     @State private var loadError: String?
     @State private var previewComposition: AVVideoComposition?
+    @State private var photo: UIImage?
+    @State private var photoVertical: UIImage?
     @AppStorage("format") private var formatRaw = OutputFormat.story.rawValue
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                if item.isVideo {
-                    ZStack {
-                        VideoPlayer(player: player)
-                        if player == nil {
-                            VStack(spacing: 10) {
-                                if let loadError {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .font(.title)
-                                        .foregroundStyle(.red)
-                                    Text(loadError)
-                                        .font(.footnote)
-                                        .multilineTextAlignment(.center)
-                                        .foregroundStyle(.secondary)
-                                } else if let loadProgress, loadProgress < 1 {
-                                    ProgressView(value: loadProgress)
-                                        .tint(.brand)
-                                        .frame(width: 160)
-                                    Text("Downloaden uit iCloud… \(Int(loadProgress * 100))%")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    ProgressView()
-                                    Text("Video laden…")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding()
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 420)
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+    private var format: OutputFormat { OutputFormat(rawValue: formatRaw) ?? .story }
 
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            VStack(spacing: 16) {
+                topBar
+                stage
+                    .frame(maxHeight: .infinity)
+                if item.isVideo {
+                    transport
                     RangeTrimmer(
                         start: $item.trimStart,
                         end: $item.trimEnd,
@@ -62,110 +38,187 @@ struct EditView: View {
                         onScrub: { seek(to: $0) },
                         onEnd: { playFromStart() },
                         onPlayheadScrub: { seek(to: $0) },
-                        onPlayheadEnd: { player?.play() }
+                        onPlayheadEnd: { play() }
                     )
-                    .frame(height: 64)
-
-                    HStack {
-                        Text(formatTime(item.trimStart))
-                        Spacer()
-                        Text(formatTime(item.trimEnd - item.trimStart))
-                            .foregroundStyle(.primary)
-                            .bold()
-                        Spacer()
-                        Text(formatTime(item.trimEnd))
-                    }
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                } else {
-                    ZStack {
-                        Color.white.opacity(0.06)
-                        if let preview {
-                            Image(uiImage: preview)
-                                .resizable()
-                                .scaledToFit()
-                        } else {
-                            ProgressView()
-                        }
-                    }
-                    .frame(height: 420)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .frame(height: 60)
                 }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Toggle("Verticaal maken met blur", isOn: $item.verticalize)
-                    if !item.isLandscape {
-                        Text("Dit item is al staand; zonder verticaal maken blijft het beeld hetzelfde.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer(minLength: 0)
+                verticalToggle
             }
-            .padding()
-            .navigationTitle(item.isVideo ? "Trimmen" : "Foto")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Reset") {
-                        item.resetEdits()
-                        seek(to: 0)
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Klaar") { dismiss() }
-                        .bold()
-                }
-            }
-            .task { await load() }
-            .onChange(of: item.verticalize) { _, on in
-                player?.currentItem?.videoComposition = on ? previewComposition : nil
-            }
-            .onDisappear(perform: teardown)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
         }
         .preferredColorScheme(.dark)
+        .task { await load() }
+        .onChange(of: item.verticalize) { _, on in
+            player?.currentItem?.videoComposition = on ? previewComposition : nil
+        }
+        .onDisappear(perform: teardown)
+    }
+
+    // MARK: Onderdelen
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                item.resetEdits()
+                seek(to: 0)
+            } label: {
+                Pill(text: "Reset")
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Text(item.isVideo ? "Trimmen" : "Foto")
+                .font(.system(size: 17, weight: .semibold))
+            Spacer()
+            Button { dismiss() } label: {
+                Pill(text: "Klaar", filled: true)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.top, 6)
+    }
+
+    private var stage: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Theme.surface)
+            if item.isVideo {
+                PlayerView(player: player)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .onTapGesture { togglePlay() }
+                if player == nil {
+                    loadingOverlay
+                }
+            } else if let image = item.verticalize ? (photoVertical ?? photo) : photo {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(12)
+            } else {
+                ProgressView().tint(Theme.accent)
+            }
+        }
+    }
+
+    private var loadingOverlay: some View {
+        VStack(spacing: 12) {
+            if let loadError {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Theme.danger)
+                Text(loadError)
+                    .font(.system(size: 13))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Theme.muted)
+            } else if let loadProgress, loadProgress < 1 {
+                ProgressView(value: loadProgress)
+                    .tint(Theme.accent)
+                    .frame(width: 160)
+                Text("Downloaden uit iCloud… \(Int(loadProgress * 100))%")
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ProgressView().tint(Theme.accent)
+                Text("Video laden…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(24)
+    }
+
+    private var transport: some View {
+        HStack {
+            Text(formatTime(max(0, currentTime - item.trimStart)))
+                .foregroundStyle(Theme.text)
+            Text("/ \(formatTime(item.trimEnd - item.trimStart))")
+                .foregroundStyle(Theme.muted)
+            Spacer()
+            Button { togglePlay() } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Theme.onAccent)
+                    .frame(width: 52, height: 52)
+                    .background(Theme.accent, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(player == nil)
+            Spacer()
+            Text("\(formatTime(item.trimStart, short: true)) – \(formatTime(item.trimEnd, short: true))")
+                .foregroundStyle(Theme.muted)
+        }
+        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+    }
+
+    private var verticalToggle: some View {
+        Card(padding: 14) {
+            Toggle(isOn: $item.verticalize) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Verticaal met blur")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(item.isLandscape ? "Live voorbeeld · \(format.ratio)" : "Al staand, blijft ongewijzigd")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .tint(Theme.accent)
+        }
     }
 
     // MARK: Laden
 
     private func load() async {
         if item.isVideo {
-            let asset: AVAsset
-            do {
-                asset = try await Library.avAsset(for: item.asset) { value in
-                    Task { @MainActor in loadProgress = value }
-                }
-            } catch {
-                loadError = "Kon video niet laden: \(error.localizedDescription)"
-                return
-            }
-            try? AVAudioSession.sharedInstance().setActive(true)
-            let format = OutputFormat(rawValue: formatRaw) ?? .story
-            previewComposition = await Processor.previewComposition(for: asset, format: format.size)
-            let playerItem = AVPlayerItem(asset: asset)
-            if item.verticalize { playerItem.videoComposition = previewComposition }
-            let newPlayer = AVPlayer(playerItem: playerItem)
-            let loopItem = item
-            timeObserver = newPlayer.addPeriodicTimeObserver(
-                forInterval: CMTime(value: 1, timescale: 30),
-                queue: .main
-            ) { time in
-                MainActor.assumeIsolated {
-                    guard newPlayer.rate > 0 else { return }
-                    currentTime = time.seconds
-                    if time.seconds >= loopItem.trimEnd - 0.03 {
-                        newPlayer.seek(to: CMTime(seconds: loopItem.trimStart, preferredTimescale: 600),
-                                       toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                }
-            }
-            player = newPlayer
-            seek(to: item.trimStart)
-            newPlayer.play()
-            frames = await filmstrip(for: asset, count: 10)
+            await loadVideo()
         } else {
-            preview = await Library.image(for: item.asset, maxSide: 1400)
+            await loadPhoto()
+        }
+    }
+
+    private func loadVideo() async {
+        let asset: AVAsset
+        do {
+            asset = try await Library.avAsset(for: item.asset) { value in
+                Task { @MainActor in loadProgress = value }
+            }
+        } catch {
+            loadError = "Kon video niet laden: \(error.localizedDescription)"
+            return
+        }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        previewComposition = await Processor.previewComposition(for: asset, format: format.size)
+        let playerItem = AVPlayerItem(asset: asset)
+        if item.verticalize { playerItem.videoComposition = previewComposition }
+        let newPlayer = AVPlayer(playerItem: playerItem)
+        let loopItem = item
+        timeObserver = newPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 30),
+            queue: .main
+        ) { time in
+            MainActor.assumeIsolated {
+                guard newPlayer.rate > 0 else { return }
+                currentTime = time.seconds
+                if time.seconds >= loopItem.trimEnd - 0.03 {
+                    newPlayer.seek(to: CMTime(seconds: loopItem.trimStart, preferredTimescale: 600),
+                                   toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            }
+        }
+        player = newPlayer
+        seek(to: item.trimStart)
+        play()
+        frames = await filmstrip(for: asset, count: 10)
+    }
+
+    private func loadPhoto() async {
+        guard let image = await Library.image(for: item.asset, maxSide: 1600) else { return }
+        photo = image
+        guard item.isLandscape, let ci = CIImage(image: image) else { return }
+        let width: CGFloat = 900
+        let size = CGSize(width: width, height: (width * format.size.height / format.size.width).rounded())
+        let output = Processor.composite(ci, size: size)
+        if let cg = Processor.ciContext.createCGImage(output, from: CGRect(origin: .zero, size: size)) {
+            photoVertical = UIImage(cgImage: cg)
         }
     }
 
@@ -188,8 +241,29 @@ struct EditView: View {
 
     // MARK: Afspelen
 
+    private func play() {
+        guard let player else { return }
+        if currentTime >= item.trimEnd - 0.05 || currentTime < item.trimStart {
+            playFromStart()
+            return
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    private func togglePlay() {
+        guard let player else { return }
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+        } else {
+            play()
+        }
+    }
+
     private func seek(to seconds: Double) {
         currentTime = seconds
+        isPlaying = false
         guard let player else { return }
         player.pause()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -198,6 +272,7 @@ struct EditView: View {
     private func playFromStart() {
         currentTime = item.trimStart
         guard let player else { return }
+        isPlaying = true
         player.seek(to: CMTime(seconds: item.trimStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             player.play()
         }
@@ -208,6 +283,31 @@ struct EditView: View {
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
     }
+}
+
+// MARK: - Speler zonder systeemknoppen
+
+struct PlayerView: UIViewRepresentable {
+    let player: AVPlayer?
+
+    func makeUIView(context: Context) -> PlayerUIView {
+        let view = PlayerUIView()
+        view.backgroundColor = .clear
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+final class PlayerUIView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
 // MARK: - Trim-schuif
@@ -233,6 +333,8 @@ struct RangeTrimmer: View {
             let x0 = CGFloat(start / safeDuration) * trackWidth
             let x1 = CGFloat(end / safeDuration) * trackWidth
             let height = geo.size.height
+            let stripHeight = height - 8
+            let px = CGFloat(min(max(playhead, 0), duration) / safeDuration) * trackWidth
 
             ZStack(alignment: .leading) {
                 // Filmstrip
@@ -241,13 +343,13 @@ struct RangeTrimmer: View {
                         Image(uiImage: frames[i])
                             .resizable()
                             .scaledToFill()
-                            .frame(width: trackWidth / CGFloat(max(frames.count, 1)), height: height - 8)
+                            .frame(width: trackWidth / CGFloat(max(frames.count, 1)), height: stripHeight)
                             .clipped()
                     }
                 }
-                .frame(width: trackWidth, height: height - 8, alignment: .leading)
-                .background(Color.white.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .frame(width: trackWidth, height: stripHeight, alignment: .leading)
+                .background(Theme.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())
                 .offset(x: handleWidth)
                 .gesture(
@@ -260,29 +362,28 @@ struct RangeTrimmer: View {
                 )
 
                 // Gedimd buiten de selectie
-                Color.black.opacity(0.65)
-                    .frame(width: max(0, x0), height: height - 8)
+                Theme.bg.opacity(0.72)
+                    .frame(width: max(0, x0), height: stripHeight)
                     .offset(x: handleWidth)
                     .allowsHitTesting(false)
-                Color.black.opacity(0.65)
-                    .frame(width: max(0, trackWidth - x1), height: height - 8)
+                Theme.bg.opacity(0.72)
+                    .frame(width: max(0, trackWidth - x1), height: stripHeight)
                     .offset(x: handleWidth + x1)
                     .allowsHitTesting(false)
 
-                // Playhead
-                let px = CGFloat(min(max(playhead, 0), duration) / safeDuration) * trackWidth
-                Capsule()
-                    .fill(Color.white)
-                    .frame(width: 3, height: height + 6)
-                    .shadow(color: .black.opacity(0.5), radius: 2)
-                    .offset(x: handleWidth + px - 1.5)
-                    .allowsHitTesting(false)
-
                 // Selectiekader
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.brand, lineWidth: 3)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.accent, lineWidth: 3)
                     .frame(width: max(handleWidth * 2, x1 - x0 + handleWidth * 2), height: height)
                     .offset(x: x0)
+                    .allowsHitTesting(false)
+
+                // Playhead
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 3, height: height + 8)
+                    .shadow(color: .black.opacity(0.6), radius: 2)
+                    .offset(x: handleWidth + px - 1.5)
                     .allowsHitTesting(false)
 
                 handle(systemName: "chevron.compact.left", height: height)
@@ -316,11 +417,11 @@ struct RangeTrimmer: View {
 
     private func handle(systemName: String, height: CGFloat) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.brand)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.accent)
             Image(systemName: systemName)
                 .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.onAccent)
         }
         .frame(width: handleWidth, height: height)
         .contentShape(Rectangle().inset(by: -12))

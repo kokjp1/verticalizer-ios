@@ -78,7 +78,7 @@ jobs:
               "subtitle": "Trim, verticaal, album per artiest",
               "localizedDescription": "Trim video's, maak liggende video's en foto's verticaal met een blur-achtergrond en zet ze in een album per artiest.",
               "iconURL": icon,
-              "tintColor": "FF4F2E",
+              "tintColor": "D1FF3D",
               "versions": [{
                   "version": version,
                   "buildVersion": build,
@@ -101,7 +101,7 @@ jobs:
               "identifier": "me.jameskok.verticalizer.source",
               "subtitle": "James' eigen apps",
               "iconURL": icon,
-              "tintColor": "FF4F2E",
+              "tintColor": "D1FF3D",
               "apps": [app],
               "news": [],
           }

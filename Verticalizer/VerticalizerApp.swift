@@ -15,11 +15,8 @@ struct VerticalizerApp: App {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
-                .tint(.brand)
+                .tint(Theme.accent)
         }
     }
 }
 
-extension Color {
-    static let brand = Color(red: 1.0, green: 0.31, blue: 0.18)
-}
